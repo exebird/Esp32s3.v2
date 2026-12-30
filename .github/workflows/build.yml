@@ -1,0 +1,19 @@
+name: build
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | sudo BINDIR=/usr/local/bin sh
+          arduino-cli core install esp32:esp32 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli lib install "Adafruit ILI9341" "XPT2046_Touchscreen" "AccelStepper" "Adafruit SSD1306"
+          arduino-cli compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc --output-dir out pen
+          cp out/pen.ino.merged.bin birdpen.bin
+          cp out/pen.ino.bin wifi.bin
+      - run: gh release create build-${{ github.run_number }} birdpen.bin wifi.bin --notes ""
+        env:
+          GH_TOKEN: ${{ github.token }}
