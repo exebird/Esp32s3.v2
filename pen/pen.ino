@@ -43,7 +43,7 @@ const int COUNT = sizeof(ITEMS) / sizeof(ITEMS[0]), STEPS_ITEM = 17;
 
 Adafruit_ILI9341 tft(21, 48, 47);
 XPT2046_Touchscreen ts(38);
-GFXcanvas16 cv(PW, PH);
+GFXcanvas16 cv(PW, PH), live(160, 18);
 WebServer server(80);
 Preferences prefs;
 String entry, edit;
@@ -51,6 +51,7 @@ bool fresh = true, armed = false, down = false, dragged = false, used = false;
 int page = 1, view = 0, group = 0, item = 0, list[COUNT], found = 0;
 int scroll = 0, startScroll = 0, sx = 0, sy = 0;
 long pos = 0;
+float spm = 25;
 unsigned long lastTouch = 0;
 
 String keyOf(int i) { return "s" + String(i); }
@@ -62,16 +63,15 @@ String value(int i) {
 
 bool changed(int i) { return value(i).toFloat() != String(ITEMS[i].def).toFloat(); }
 
+void loadSteps() {
+  spm = value(STEPS_ITEM).toFloat();
+  if (spm <= 0) spm = 25;
+}
+
 void resetItem(int i) {
   if (prefs.isKey(keyOf(i).c_str())) prefs.remove(keyOf(i).c_str());
 }
 
-float stepsPerMm() {
-  float s = value(STEPS_ITEM).toFloat();
-  return s > 0 ? s : 25;
-}
-
-// drawing uses screen positions; it goes to the panel in memory
 void write(const String &s, int x, int y, int size, uint16_t color) {
   cv.setTextSize(size);
   cv.setTextColor(color);
@@ -83,14 +83,48 @@ void text(const String &s, int cx, int cy, int size, uint16_t color) {
   write(s, cx - (int)s.length() * 3 * size, cy - 4 * size, size, color);
 }
 
-void fill(int x, int y, int w, int h, int r, uint16_t color) {
-  cv.fillRoundRect(x - OX, y - OY, w, h, r, color);
+// mix a colour into one pixel, for smooth corners
+void blend(int x, int y, uint16_t c, float a) {
+  if (x < 0 || y < 0 || x >= PW || y >= PH) return;
+  uint16_t b = cv.getPixel(x, y);
+  int r = (c >> 11) * a + (b >> 11) * (1 - a);
+  int g = ((c >> 5) & 63) * a + ((b >> 5) & 63) * (1 - a);
+  int bl = (c & 31) * a + (b & 31) * (1 - a);
+  cv.drawPixel(x, y, (r << 11) | (g << 5) | bl);
+}
+
+void fill(int x, int y, int w, int h, int r, uint16_t c) {
+  x -= OX;
+  y -= OY;
+  if (r < 2) { cv.fillRect(x, y, w, h, c); return; }
+  cv.fillRect(x + r, y, w - 2 * r, h, c);
+  cv.fillRect(x, y + r, r, h - 2 * r, c);
+  cv.fillRect(x + w - r, y + r, r, h - 2 * r, c);
+  for (int j = 0; j < r; j++)
+    for (int i = 0; i < r; i++) {
+      float a = r - hypotf(r - i - 0.5f, r - j - 0.5f) + 0.5f;
+      if (a <= 0) continue;
+      if (a > 1) a = 1;
+      blend(x + i, y + j, c, a);
+      blend(x + w - 1 - i, y + j, c, a);
+      blend(x + i, y + h - 1 - j, c, a);
+      blend(x + w - 1 - i, y + h - 1 - j, c, a);
+    }
 }
 
 void button(int x, int y, int w, int h, uint16_t bg, const String &s,
             int size = 2, int r = 0, uint16_t fg = GREY) {
   fill(x, y, w, h, r, bg);
   text(s, x + w / 2, y + h / 2, size, fg);
+}
+
+void resetIcon(int x, int y) {
+  x -= OX;
+  y -= OY;
+  cv.drawCircle(x, y, 7, RED);
+  cv.drawCircle(x, y, 6, RED);
+  cv.fillRect(x + 1, y - 8, 8, 7, KEY);
+  cv.fillTriangle(x, y - 10, x, y - 3, x + 6, y - 7, RED);
 }
 
 void sidebar() {
@@ -105,7 +139,20 @@ void sidebar() {
 
 void keypad() {
   for (int i = 0; i < 12; i++)
-    button(73 + 60 * (i % 3), ROWS[i / 3], 50, 28, KEY, KEYS[i], 2, 6);
+    button(73 + 60 * (i % 3), ROWS[i / 3], 50, 28, KEY, KEYS[i], 2, 12);
+}
+
+String posText(long p) { return "at " + String(p / spm, 2) + " mm"; }
+
+// redraws only the position line, so the motor keeps running
+void showPos(long p) {
+  String s = posText(p);
+  live.fillScreen(LIGHT);
+  live.setTextSize(2);
+  live.setTextColor(DARK);
+  live.setCursor(80 - s.length() * 6, 1);
+  live.print(s);
+  tft.drawRGBBitmap(78, 60, live.getBuffer(), 160, 18);
 }
 
 void findList() {
@@ -114,12 +161,12 @@ void findList() {
     if (ITEMS[i].group & (1 << group)) list[found++] = i;
 }
 
-int maxScroll() { return max(0, 44 * found - 197); }
+int maxScroll() { return max(0, 48 * found - 195); }
 
 void drawCalibrate() {
-  fill(75, 15, 167, 70, 3, LIGHT);
-  text(entry + " mm", 158, 40, 3, DARK);
-  text("at " + String(pos / stepsPerMm(), 2) + " mm", 158, 70, 1, DARK);
+  fill(75, 15, 167, 70, 10, LIGHT);
+  text(entry + " mm", 158, 36, 3, DARK);
+  text(posText(pos), 158, 68, 2, DARK);
   button(252, 15, 62, 32, ORANGE, "home", 2, 0, NAVY);
   keypad();
   button(263, 96, 51, 28, GREEN, "up", 2, 0, NAVY);
@@ -131,26 +178,28 @@ void drawCalibrate() {
 void drawSettings() {
   if (view == 0) {
     for (int i = 0; i < 4; i++)
-      button(75, 10 + 45 * i, 233, 40, KEY, GROUPS[i], 2, 6);
-    button(75, 195, 233, 36, RED, armed ? "tap again" : "reset all", 2, 6, NAVY);
+      button(75, 10 + 49 * i, 233, 44, KEY, GROUPS[i], 2, 12);
+    button(222, 208, 86, 24, RED, armed ? "tap again" : "reset all", 1, 10, NAVY);
   } else if (view == 1) {
     for (int r = 0; r < found; r++) {
-      int i = list[r], y = 44 + 44 * r - scroll;
-      if (y > 237 || y + 38 < 40) continue;
-      fill(70, y, 240, 38, 6, KEY);
-      write(ITEMS[i].name, 76, y + 7, 1, GREY);
-      write(value(i) + " " + ITEMS[i].unit, 76, y + 23, 1, GREEN);
-      if (changed(i)) button(254, y + 6, 52, 26, ORANGE, "reset", 1, 4, NAVY);
+      int i = list[r], y = 44 + 48 * r - scroll;
+      if (y > 237 || y + 44 < 40) continue;
+      String v = value(i) + " " + ITEMS[i].unit;
+      v.trim();
+      fill(70, y, 240, 44, 10, KEY);
+      write(ITEMS[i].name, 78, y + 18, 1, GREY);
+      write(v, 302 - 6 * v.length(), changed(i) ? y + 8 : y + 18, 1, GREEN);
+      if (changed(i)) resetIcon(294, y + 31);
     }
     if (maxScroll() > 0) {
-      int h = 193 * 193 / (44 * found);
-      fill(313, 42 + (long)scroll * (193 - h) / maxScroll(), 3, h, 1, GREY);
+      int h = 193 * 193 / (48 * found);
+      fill(313, 42 + (long)scroll * (193 - h) / maxScroll(), 3, h, 0, GREY);
     }
-    fill(65, 3, 253, 37, 0, NAVY);  // header covers scrolled rows
+    fill(65, 3, 253, 37, 0, NAVY);
     text(GROUPS[group], 158, 21, 2, ORANGE);
     button(258, 8, 54, 26, ORANGE, "back", 1, 0, NAVY);
   } else {
-    fill(75, 15, 167, 70, 3, LIGHT);
+    fill(75, 15, 167, 70, 10, LIGHT);
     text(ITEMS[item].name, 158, 24, 1, DARK);
     text(edit, 158, 48, 3, DARK);
     text(String(ITEMS[item].unit) + "  default " + ITEMS[item].def, 158, 74, 1, DARK);
@@ -180,17 +229,19 @@ void moveSteps(long target) {
   if (target == 0) return;
   digitalWrite(EN, LOW);
   digitalWrite(DIR, target > 0);
-  long n = labs(target), done = 0;
+  long n = labs(target), done = 0, way = target > 0 ? 1 : -1;
   bool released = false;
   while (done < n) {
     stepOnce(done);
-    if (++done % 100 == 0) {
+    done++;
+    if (done % 40 == 0) showPos(pos + way * done);
+    if (done % 100 == 0) {
       bool t = ts.touched();
       if (!t) released = true;
-      else if (released) break;  // touch again to stop
+      else if (released) break;
     }
   }
-  pos += target > 0 ? done : -done;
+  pos += way * done;
   render();
 }
 
@@ -200,11 +251,11 @@ bool stillTouched() {
   return ts.touched();
 }
 
-void jog(int way) {  // tap = set distance, hold = keep moving
+void jog(int way) {
   unsigned long t0 = millis();
   while (millis() - t0 < 350) {
     if (!stillTouched()) {
-      moveSteps(way * lround(entry.toFloat() * stepsPerMm()));
+      moveSteps(way * lround(entry.toFloat() * spm));
       return;
     }
     delay(10);
@@ -215,7 +266,9 @@ void jog(int way) {  // tap = set distance, hold = keep moving
   int gone = 0;
   while (gone < 3) {
     stepOnce(done);
-    if (++done % 20 == 0) gone = ts.touched() ? 0 : gone + 1;
+    done++;
+    if (done % 40 == 0) showPos(pos + way * done);
+    if (done % 20 == 0) gone = ts.touched() ? 0 : gone + 1;
   }
   pos += way * done;
   render();
@@ -248,14 +301,14 @@ int keyAt(int x, int y) {
 
 void tapSettings(int x, int y) {
   if (view == 0) {
-    if (in(x, y, 75, 195, 233, 36)) {
+    if (in(x, y, 222, 208, 86, 24)) {
       if (armed)
         for (int i = 0; i < COUNT; i++) resetItem(i);
       armed = !armed;
     } else {
       armed = false;
       for (int i = 0; i < 4; i++)
-        if (in(x, y, 75, 10 + 45 * i, 233, 40)) {
+        if (in(x, y, 75, 10 + 49 * i, 233, 44)) {
           group = i; scroll = 0; view = 1; findList();
         }
     }
@@ -263,13 +316,15 @@ void tapSettings(int x, int y) {
     if (y < 40) {
       if (x >= 250) view = 0;
     } else {
-      for (int r = 0; r < found; r++)
-        if (in(x, y, 70, 44 + 44 * r - scroll, 240, 38)) {
+      for (int r = 0; r < found; r++) {
+        int top = 44 + 48 * r - scroll;
+        if (in(x, y, 70, top, 240, 44)) {
           int i = list[r];
-          if (x >= 250 && changed(i)) resetItem(i);
+          if (x >= 270 && y >= top + 18 && changed(i)) resetItem(i);
           else { item = i; edit = value(i); fresh = true; view = 2; }
           break;
         }
+      }
     }
   } else {
     int k = keyAt(x, y);
@@ -281,6 +336,7 @@ void tapSettings(int x, int y) {
       view = 1;
     } else return;
   }
+  loadSteps();
   render();
 }
 
@@ -340,6 +396,7 @@ void setup() {
   digitalWrite(EN, HIGH);
   prefs.begin("cal");
   entry = prefs.getString("d", "1");
+  loadSteps();
   SPI.begin(37, 36, 35, -1);
   tft.begin(SPI_SPEED);
   tft.setRotation(1);
@@ -347,6 +404,7 @@ void setup() {
   tft.sendCommand(ILI9341_MADCTL, &mode, 1);
   tft.setTextWrap(false);
   cv.setTextWrap(false);
+  live.setTextWrap(false);
   ts.begin();
   ts.setRotation(1);
   tft.fillScreen(BG);
