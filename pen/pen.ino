@@ -13,20 +13,20 @@ int page = -1;
 bool held = false;
 
 void button(int y, const char* label, uint16_t color) {
-  tft.fillRoundRect(10, y, 300, 56, 8, color);
-  tft.setCursor(24, y + 16);
+  tft.fillRoundRect(10, y, 220, 70, 8, color);
+  tft.setCursor(20, y + 24);
   tft.print(label);
 }
 
 void show() {
   tft.fillScreen(ILI9341_BLACK);
-  tft.setCursor(10, 8);
+  tft.setCursor(10, 12);
   if (page < 0) {
     tft.print("MENU");
-    for (int i = 0; i < 3; i++) button(40 + i * 68, NAMES[i], ILI9341_BLUE);
+    for (int i = 0; i < 3; i++) button(50 + i * 90, NAMES[i], ILI9341_BLUE);
   } else {
     tft.print(NAMES[page]);
-    button(176, "< BACK", ILI9341_RED);
+    button(240, "< BACK", ILI9341_RED);
   }
 }
 
@@ -57,7 +57,9 @@ void setup() {
   Serial.println("STARTED");
   SPI.begin(37, 36, 35, -1);  // SCK, MISO, MOSI
   tft.begin(8000000);
-  tft.setRotation(1);
+  tft.setRotation(0);         // 240 wide, 320 tall
+  uint8_t mode = 0x00;        // direction and color order for this screen
+  tft.sendCommand(ILI9341_MADCTL, &mode, 1);
   tft.setTextSize(3);
   ts.begin();
   ts.setRotation(1);
@@ -71,15 +73,15 @@ void setup() {
 void loop() {
   server.handleClient();
   bool t = ts.touched();
-  if (t && !held && ts.getPoint().z > 600) {
-    Serial.println("TOUCH");
+  if (t && !held) {
     TS_Point p = ts.getPoint();
-    int y = constrain(map(p.y, 300, 3800, 0, 239), 0, 239);
+    int y = constrain(map(p.y, 300, 3800, 319, 0), 0, 319);  // flipped
+    Serial.printf("TOUCH y=%d\n", y);
     if (page >= 0) {
-      if (y >= 170) { page = -1; show(); }
-    } else if (y >= 40) {
-      int i = min((y - 40) / 68, 2);
-      button(40 + i * 68, NAMES[i], ILI9341_ORANGE);
+      if (y >= 230) { page = -1; show(); }
+    } else if (y >= 50) {
+      int i = min((y - 50) / 90, 2);
+      button(50 + i * 90, NAMES[i], ILI9341_ORANGE);
       delay(150);
       page = i;
       show();
