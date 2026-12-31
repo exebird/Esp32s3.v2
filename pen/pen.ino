@@ -1,4 +1,4 @@
-/ Libraries: lvgl 9.x, Adafruit_ILI9341, XPT2046_Touchscreen, FastAccelStepper
+// Libraries: lvgl 9.x, Adafruit_ILI9341, XPT2046_Touchscreen, FastAccelStepper
 // lv_conf.h: LV_COLOR_DEPTH 16, LV_FONT_MONTSERRAT_12 1, LV_FONT_MONTSERRAT_16 1
 #include <WiFi.h>
 #include <WebServer.h>
