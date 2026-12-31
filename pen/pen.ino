@@ -148,7 +148,7 @@ void moveSteps(long target) {
   long n = labs(target), done = 0;
   bool released = false;
   while (done < n) {
-    int d = max(1200L, 3000 - done * 20);
+    long d = max(1200L, 3000L - done * 20);
     digitalWrite(STEP, HIGH);
     delayMicroseconds(d);
     digitalWrite(STEP, LOW);
@@ -247,4 +247,73 @@ void press(int x, int y) {
   if (in(x, y, 252, 15, 62, 32)) moveSteps(-pos);
   else if (in(x, y, 263, 96, 51, 28)) moveSteps(dist);
   else if (in(x, y, 263, 203, 51, 28)) moveSteps(-dist);
-  else if (in(x, y, 263, 131, 51, 28)) preset("1"
+  else if (in(x, y, 263, 131, 51, 28)) preset("1");
+  else if (in(x, y, 263, 166, 51, 28)) preset("10");
+}
+
+void home() {
+  server.send(200, "text/html",
+    "<meta name=viewport content='width=device-width'>"
+    "<form method=post action=/update enctype='multipart/form-data'>"
+    "<input type=file name=f> <button>Upload code</button></form>");
+}
+
+void upload() {
+  HTTPUpload &u = server.upload();
+  if (u.status == UPLOAD_FILE_START) {
+    digitalWrite(EN, HIGH);
+    Update.begin(UPDATE_SIZE_UNKNOWN);
+  }
+  else if (u.status == UPLOAD_FILE_WRITE) Update.write(u.buf, u.currentSize);
+  else if (u.status == UPLOAD_FILE_END) Update.end(true);
+}
+
+void finish() {
+  bool ok = !Update.hasError();
+  server.send(200, "text/plain", ok ? "Done, restarting" : "Failed");
+  delay(500);
+  if (ok) ESP.restart();
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(STEP, OUTPUT);
+  pinMode(DIR, OUTPUT);
+  pinMode(EN, OUTPUT);
+  digitalWrite(EN, HIGH);
+  prefs.begin("cal");
+  entry = prefs.getString("d", "1");
+  SPI.begin(37, 36, 35, -1);
+  tft.begin(8000000);
+  tft.setRotation(1);
+  uint8_t mode = FLIP ? 0x80 : 0x40;
+  tft.sendCommand(ILI9341_MADCTL, &mode, 1);
+  tft.setTextWrap(false);
+  ts.begin();
+  ts.setRotation(1);
+  show();
+  WiFi.softAP("BirdPen", "12345678");
+  server.on("/", home);
+  server.on("/update", HTTP_POST, finish, upload);
+  server.begin();
+}
+
+void loop() {
+  server.handleClient();
+  if (ts.touched()) {
+    if (!held) {
+      held = true;
+      TS_Point p = ts.getPoint();
+      int x = constrain(map(p.y, 300, 3800, 319, 0), 0, 319);
+      int y = constrain(map(p.x, 300, 3800, 0, 239), 0, 239);
+      if (FLIP) { x = 319 - x; y = 239 - y; }
+      if (TOUCH_REVERSE) y = 239 - y;
+      press(x, y);
+    }
+    lastTouch = millis();
+  } else if (held && millis() - lastTouch > 60) {
+    held = false;
+  }
+  delay(2);
+}
+// end
