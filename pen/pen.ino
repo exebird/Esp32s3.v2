@@ -43,11 +43,11 @@ const int COUNT = sizeof(ITEMS) / sizeof(ITEMS[0]), STEPS_ITEM = 17;
 
 Adafruit_ILI9341 tft(21, 48, 47);
 XPT2046_Touchscreen ts(38);
-GFXcanvas16 cv(PW, PH), live(160, 18);
+GFXcanvas16 cv(PW, PH), live(160, 10);
 WebServer server(80);
 Preferences prefs;
 String entry, edit;
-bool fresh = true, armed = false, down = false, dragged = false, used = false;
+bool fresh = true, wiped = false, down = false, dragged = false, used = false;
 int page = 1, view = 0, group = 0, item = 0, list[COUNT], found = 0;
 int scroll = 0, startScroll = 0, sx = 0, sy = 0;
 long pos = 0;
@@ -83,7 +83,6 @@ void text(const String &s, int cx, int cy, int size, uint16_t color) {
   write(s, cx - (int)s.length() * 3 * size, cy - 4 * size, size, color);
 }
 
-// mix a colour into one pixel, for smooth corners
 void blend(int x, int y, uint16_t c, float a) {
   if (x < 0 || y < 0 || x >= PW || y >= PH) return;
   uint16_t b = cv.getPixel(x, y);
@@ -144,15 +143,14 @@ void keypad() {
 
 String posText(long p) { return "at " + String(p / spm, 2) + " mm"; }
 
-// redraws only the position line, so the motor keeps running
 void showPos(long p) {
   String s = posText(p);
   live.fillScreen(LIGHT);
-  live.setTextSize(2);
+  live.setTextSize(1);
   live.setTextColor(DARK);
-  live.setCursor(80 - s.length() * 6, 1);
+  live.setCursor(80 - s.length() * 3, 1);
   live.print(s);
-  tft.drawRGBBitmap(78, 60, live.getBuffer(), 160, 18);
+  tft.drawRGBBitmap(78, 65, live.getBuffer(), 160, 10);
 }
 
 void findList() {
@@ -165,8 +163,8 @@ int maxScroll() { return max(0, 48 * found - 195); }
 
 void drawCalibrate() {
   fill(75, 15, 167, 70, 10, LIGHT);
-  text(entry + " mm", 158, 36, 3, DARK);
-  text(posText(pos), 158, 68, 2, DARK);
+  text(entry + " mm", 158, 40, 3, DARK);
+  text(posText(pos), 158, 70, 1, DARK);
   button(252, 15, 62, 32, ORANGE, "home", 2, 0, NAVY);
   keypad();
   button(263, 96, 51, 28, GREEN, "up", 2, 0, NAVY);
@@ -179,7 +177,7 @@ void drawSettings() {
   if (view == 0) {
     for (int i = 0; i < 4; i++)
       button(75, 10 + 49 * i, 233, 44, KEY, GROUPS[i], 2, 12);
-    button(222, 208, 86, 24, RED, armed ? "tap again" : "reset all", 1, 10, NAVY);
+    button(222, 208, 86, 24, RED, wiped ? "done" : "reset all", 1, 10, NAVY);
   } else if (view == 1) {
     for (int r = 0; r < found; r++) {
       int i = list[r], y = 44 + 48 * r - scroll;
@@ -301,12 +299,15 @@ int keyAt(int x, int y) {
 
 void tapSettings(int x, int y) {
   if (view == 0) {
-    if (in(x, y, 222, 208, 86, 24)) {
-      if (armed)
-        for (int i = 0; i < COUNT; i++) resetItem(i);
-      armed = !armed;
+    if (in(x, y, 214, 205, 100, 32)) {
+      prefs.clear();  // every saved value goes back to default
+      entry = "1";
+      loadSteps();
+      wiped = true;
+      render();
+      delay(1000);
+      wiped = false;
     } else {
-      armed = false;
       for (int i = 0; i < 4; i++)
         if (in(x, y, 75, 10 + 49 * i, 233, 44)) {
           group = i; scroll = 0; view = 1; findList();
@@ -343,7 +344,7 @@ void tapSettings(int x, int y) {
 void tap(int x, int y) {
   for (int i = 0; i < 3; i++)
     if (in(x, y, 3, 4 + 78 * i, 59, 76)) {
-      page = i; view = 0; fresh = true; armed = false;
+      page = i; view = 0; fresh = true;
       if (page != 1) digitalWrite(EN, HIGH);
       sidebar();
       render();
