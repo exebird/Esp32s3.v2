@@ -1,208 +1,138 @@
-// Libraries: lvgl 9.x, Adafruit_ILI9341, XPT2046_Touchscreen, FastAccelStepper
-// lv_conf.h: LV_COLOR_DEPTH 16, LV_FONT_MONTSERRAT_12 1, LV_FONT_MONTSERRAT_16 1
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Update.h>
+#include <Preferences.h>
 #include <SPI.h>
 #include <Adafruit_ILI9341.h>
 #include <XPT2046_Touchscreen.h>
-#include <FastAccelStepper.h>
-#include <lvgl.h>
 
 const int STEP = 39, DIR = 40, EN = 41;
-const bool FLIP = false;           // true if picture is upside down
-const bool TOUCH_REVERSE = false;  // true if top/bottom taps are swapped
+const float STEPS_PER_MM = 25;  // change to match your screw
+const bool FLIP = false, TOUCH_REVERSE = false;
 
-const float STEPS_PER_MM = 400.0f; // CHECK THIS for your motor and screw
-const float MIN_MM = -200.0f;      // travel limits, measured from power-on
-const float MAX_MM = 200.0f;
-const uint32_t SPEED_HZ = 300;     // steps per second, same as old code
-const uint32_t ACCEL = 1000;
+#define RGB(h) ((uint16_t)((((h) >> 8) & 0xF800) | (((h) >> 5) & 0x07E0) | (((h) >> 3) & 0x001F)))
+const uint16_t BG = RGB(0x424242), NAVY = RGB(0x040C2F), KEY = RGB(0x152861),
+  GREY = RGB(0xBDBDBD), ORANGE = RGB(0xFF8200), GREEN = RGB(0x8BC34A),
+  RED = RGB(0xF44336), LIGHT = RGB(0xEEE7E7), DARK = RGB(0x757575);
+const char* MENU[] = {"print", "calibrate", "settings"};
+const char* KEYS[] = {"1","2","3","4","5","6","7","8","9","0",".","x"};
+const int ROWS[] = {96, 131, 166, 203};
 
-Adafruit_ILI9341 tft(21, 48, 47);  // CS, DC, RESET
+Adafruit_ILI9341 tft(21, 48, 47);
 XPT2046_Touchscreen ts(38);
 WebServer server(80);
-FastAccelStepperEngine engine;
-FastAccelStepper *stepper = nullptr;
+Preferences prefs;
+String entry;
+bool fresh = true, held = false;
+int page = 1;
+long pos = 0;
+unsigned long lastTouch = 0;
 
-static uint8_t drawBuf[320 * 24 * 2];
-static lv_obj_t *calPage, *valueLabel, *menuBtn[3], *btn1mm, *btn10mm;
-static float targetMm = 0;
-static float stepMm = 1;
-static char entry[8] = "";
-
-// ---------- Motor ----------
-static void showValue() {
-  char text[16];
-  if (entry[0]) snprintf(text, sizeof(text), "%s mm", entry);
-  else snprintf(text, sizeof(text), "%.2f mm", targetMm);
-  lv_label_set_text(valueLabel, text);
+void text(const String &s, int cx, int cy, int size, uint16_t color) {
+  tft.setTextSize(size);
+  tft.setTextColor(color);
+  tft.setCursor(cx - (int)s.length() * 3 * size, cy - 4 * size);
+  tft.print(s);
 }
 
-static void moveToMm(float mm) {
-  targetMm = constrain(mm, MIN_MM, MAX_MM);
-  entry[0] = '\0';
-  if (stepper) {
-    digitalWrite(EN, LOW);
-    stepper->moveTo(lroundf(targetMm * STEPS_PER_MM));
-  }
-  showValue();
+void button(int x, int y, int w, int h, uint16_t bg, const char* s,
+            int size = 2, int r = 0, uint16_t fg = GREY) {
+  tft.fillRoundRect(x, y, w, h, r, bg);
+  text(s, x + w / 2, y + h / 2, size, fg);
 }
 
-static void stopMotor() {
-  if (stepper && stepper->isRunning()) {
-    int32_t pos = stepper->getCurrentPosition();
-    stepper->forceStopAndNewPosition(pos);
-    targetMm = pos / STEPS_PER_MM;
-  }
-  digitalWrite(EN, HIGH);  // motor off
+void showValue() {
+  tft.fillRoundRect(75, 15, 167, 70, 3, LIGHT);
+  text(entry + " mm", 158, 40, 3, DARK);
+  text("at " + String(pos / STEPS_PER_MM, 2) + " mm", 158, 70, 1, DARK);
 }
 
-// ---------- Button actions ----------
-static void onKey(lv_event_t *e) {
-  char k = *(const char *)lv_event_get_user_data(e);
-  size_t n = strlen(entry);
-  if (k == 'x') {                       // backspace
-    if (n) entry[n - 1] = '\0';
-  } else if (n < 6) {
-    char *dot = strchr(entry, '.');
-    if (k == '.') {
-      if (dot) return;
-      if (!n) entry[n++] = '0';
-    } else if (dot && strlen(dot) > 2) {
-      return;                           // max 2 decimals
-    }
-    entry[n] = k;
-    entry[n + 1] = '\0';
-  }
-  showValue();
-}
-
-static void onGo(lv_event_t *) { if (entry[0]) moveToMm(atof(entry)); }
-static void onHome(lv_event_t *) { moveToMm(0); }
-static void onUp(lv_event_t *) { moveToMm(targetMm + stepMm); }
-static void onDown(lv_event_t *) { moveToMm(targetMm - stepMm); }
-
-static void selectStep(float mm) {
-  stepMm = mm;
-  lv_obj_set_style_bg_color(btn1mm, lv_color_hex(mm == 1 ? 0x3D5AFE : 0x152861), 0);
-  lv_obj_set_style_bg_color(btn10mm, lv_color_hex(mm == 10 ? 0x3D5AFE : 0x152861), 0);
-}
-static void on1mm(lv_event_t *) { selectStep(1); }
-static void on10mm(lv_event_t *) { selectStep(10); }
-
-static void selectPage(int page) {      // 0 print, 1 calibrate, 2 settings
-  if (page == 1) {
-    lv_obj_remove_flag(calPage, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    stopMotor();
-    entry[0] = '\0';
-    showValue();
-    lv_obj_add_flag(calPage, LV_OBJ_FLAG_HIDDEN);
-  }
+void show() {
+  tft.fillScreen(BG);
   for (int i = 0; i < 3; i++)
-    lv_obj_set_style_bg_color(menuBtn[i], lv_color_hex(i == page ? 0x152861 : 0x040C2F), 0);
-}
-static void onMenu(lv_event_t *e) { selectPage((int)(intptr_t)lv_event_get_user_data(e)); }
-
-// ---------- UI ----------
-static lv_obj_t *makeButton(lv_obj_t *parent, const char *text, int x, int y, int w, int h,
-                            uint32_t color, int radius, lv_event_cb_t cb, void *data = nullptr) {
-  lv_obj_t *b = lv_button_create(parent);
-  lv_obj_set_pos(b, x, y);
-  lv_obj_set_size(b, w, h);
-  lv_obj_set_style_radius(b, radius, 0);
-  lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
-  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, data);
-  lv_obj_t *l = lv_label_create(b);
-  lv_obj_set_style_text_font(l, &lv_font_montserrat_12, 0);
-  lv_label_set_text(l, text);
-  lv_obj_center(l);
-  return b;
-}
-
-static lv_obj_t *makeBox(lv_obj_t *parent, int x, int y) {
-  lv_obj_t *o = lv_obj_create(parent);
-  lv_obj_set_pos(o, x, y);
-  lv_obj_set_size(o, 253, 234);
-  lv_obj_set_style_bg_color(o, lv_color_hex(0x040C2F), 0);
-  lv_obj_set_style_border_width(o, 0, 0);
-  lv_obj_set_style_radius(o, 0, 0);
-  lv_obj_set_style_pad_all(o, 0, 0);
-  lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-  return o;
-}
-
-static void buildUI() {
-  lv_obj_t *scr = lv_screen_active();
-  lv_obj_set_style_bg_color(scr, lv_color_hex(0x424242), 0);
-
-  const char *names[3] = {"print", "calibrate", "settings"};
-  for (int i = 0; i < 3; i++)
-    menuBtn[i] = makeButton(scr, names[i], 3, 4 + i * 78, 59, 76, 0x040C2F, 0,
-                            onMenu, (void *)(intptr_t)i);
-
-  lv_obj_t *panel = makeBox(scr, 65, 3);  // always visible
-  calPage = makeBox(panel, 0, 0);         // calibration only
-
-  // White value box: tap it to move to the typed number
-  lv_obj_t *value = makeButton(calPage, "", 10, 12, 167, 70, 0xEEE7E7, 3, onGo);
-  valueLabel = lv_obj_get_child(value, 0);
-  lv_obj_set_style_text_font(valueLabel, &lv_font_montserrat_16, 0);
-  lv_obj_set_style_text_color(valueLabel, lv_color_hex(0x424242), 0);
-
-  makeButton(calPage, "home", 187, 12, 62, 32, 0xFF8200, 0, onHome);
-
-  static const char keys[] = "1234567890.x";
-  static const char *labels[12] = {"1","2","3","4","5","6","7","8","9","0",".","x"};
-  const int rowY[4] = {93, 128, 163, 200};
+    button(3, 4 + 78 * i, 59, 76, i == page ? KEY : NAVY, MENU[i], 1);
+  tft.fillRect(65, 3, 253, 234, NAVY);
+  if (page != 1) return;
+  showValue();
+  button(252, 15, 62, 32, ORANGE, "home", 2, 0, NAVY);
   for (int i = 0; i < 12; i++)
-    makeButton(calPage, labels[i], 8 + (i % 3) * 60, rowY[i / 3], 50, 28, 0x152861, 6,
-               onKey, (void *)&keys[i]);
-
-  makeButton(calPage, "up", 198, 93, 51, 28, 0x8BC34A, 0, onUp);
-  btn1mm = makeButton(calPage, "1mm", 198, 128, 51, 28, 0x152861, 0, on1mm);
-  btn10mm = makeButton(calPage, "10mm", 198, 163, 51, 28, 0x152861, 0, on10mm);
-  makeButton(calPage, "down", 198, 200, 51, 28, 0xF44336, 0, onDown);
-
-  selectStep(1);
-  showValue();
-  selectPage(1);
+    button(73 + 60 * (i % 3), ROWS[i / 3], 50, 28, KEY, KEYS[i], 2, 6);
+  button(263, 96, 51, 28, GREEN, "up", 2, 0, NAVY);
+  button(263, 131, 51, 28, KEY, "1mm");
+  button(263, 166, 51, 28, KEY, "10mm");
+  button(263, 203, 51, 28, RED, "down", 2, 0, NAVY);
 }
 
-// ---------- Display and touch ----------
-static uint32_t tickMs() { return millis(); }
-
-static void flushDisplay(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
-  uint32_t w = lv_area_get_width(a), h = lv_area_get_height(a);
-  tft.startWrite();
-  tft.setAddrWindow(a->x1, a->y1, w, h);
-  tft.writePixels((uint16_t *)px, w * h);
-  tft.endWrite();
-  lv_display_flush_ready(d);
-}
-
-static void readTouch(lv_indev_t *, lv_indev_data_t *data) {
-  static unsigned long lastTouch = 0;
-  static bool held = false;
-  static int x = 0, y = 0;
-  if (ts.touched()) {
-    TS_Point p = ts.getPoint();
-    x = constrain(map(p.y, 300, 3800, 319, 0), 0, 319);
-    y = constrain(map(p.x, 300, 3800, 0, 239), 0, 239);
-    if (FLIP) { x = 319 - x; y = 239 - y; }
-    if (TOUCH_REVERSE) y = 239 - y;
-    held = true;
-    lastTouch = millis();
-  } else if (millis() - lastTouch > 60) {
-    held = false;
+void moveSteps(long target) {
+  if (target == 0) return;
+  digitalWrite(EN, LOW);
+  digitalWrite(DIR, target > 0);
+  long n = labs(target), done = 0;
+  bool released = false;
+  while (done < n) {
+    int d = max(1200L, 3000 - done * 20);  // gentle start
+    digitalWrite(STEP, HIGH);
+    delayMicroseconds(d);
+    digitalWrite(STEP, LOW);
+    delayMicroseconds(d);
+    if (++done % 100 == 0) {  // touch again to stop
+      bool t = ts.touched();
+      if (!t) released = true;
+      else if (released) break;
+    }
   }
-  data->point.x = x;
-  data->point.y = y;
-  data->state = held ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+  pos += target > 0 ? done : -done;
+  showValue();
 }
 
-// ---------- Wi-Fi code upload ----------
+void typeKey(char k) {
+  if (k == 'x') {
+    if (entry.length()) entry.remove(entry.length() - 1);
+    fresh = false;
+  } else {
+    if (fresh) { entry = ""; fresh = false; }
+    int dot = entry.indexOf('.');
+    if (k == '.' && dot >= 0) return;
+    if (k == '.' && entry == "") entry = "0";
+    if (dot >= 0 && entry.length() - dot > 2) return;
+    if (entry.length() >= 6) return;
+    entry += k;
+    if (entry.toFloat() > 200) entry = "200";
+  }
+  prefs.putString("d", entry);
+  showValue();
+}
+
+bool in(int x, int y, int bx, int by, int w, int h) {
+  return x >= bx - 3 && x < bx + w + 3 && y >= by - 3 && y < by + h + 3;
+}
+
+void preset(const char* v) {
+  entry = v;
+  fresh = true;
+  prefs.putString("d", entry);
+  showValue();
+}
+
+void press(int x, int y) {
+  for (int i = 0; i < 3; i++)
+    if (in(x, y, 3, 4 + 78 * i, 59, 76)) {
+      page = i;
+      if (page != 1) digitalWrite(EN, HIGH);
+      show();
+      return;
+    }
+  if (page != 1) return;
+  for (int i = 0; i < 12; i++)
+    if (in(x, y, 73 + 60 * (i % 3), ROWS[i / 3], 50, 28)) { typeKey(KEYS[i][0]); return; }
+  long dist = lround(entry.toFloat() * STEPS_PER_MM);
+  if (in(x, y, 252, 15, 62, 32)) moveSteps(-pos);
+  else if (in(x, y, 263, 96, 51, 28)) moveSteps(dist);
+  else if (in(x, y, 263, 203, 51, 28)) moveSteps(-dist);
+  else if (in(x, y, 263, 131, 51, 28)) preset("1");
+  else if (in(x, y, 263, 166, 51, 28)) preset("10");
+}
+
 void home() {
   server.send(200, "text/html",
     "<meta name=viewport content='width=device-width'>"
@@ -213,7 +143,7 @@ void home() {
 void upload() {
   HTTPUpload &u = server.upload();
   if (u.status == UPLOAD_FILE_START) {
-    stopMotor();
+    digitalWrite(EN, HIGH);
     Update.begin(UPDATE_SIZE_UNKNOWN);
   }
   else if (u.status == UPLOAD_FILE_WRITE) Update.write(u.buf, u.currentSize);
@@ -229,35 +159,21 @@ void finish() {
 
 void setup() {
   Serial.begin(115200);
+  pinMode(STEP, OUTPUT);
+  pinMode(DIR, OUTPUT);
   pinMode(EN, OUTPUT);
-  digitalWrite(EN, HIGH);  // motor off
-
+  digitalWrite(EN, HIGH);
+  prefs.begin("cal");
+  entry = prefs.getString("d", "1");
   SPI.begin(37, 36, 35, -1);
   tft.begin(8000000);
   tft.setRotation(1);
   uint8_t mode = FLIP ? 0x80 : 0x40;
   tft.sendCommand(ILI9341_MADCTL, &mode, 1);
+  tft.setTextWrap(false);
   ts.begin();
   ts.setRotation(1);
-
-  engine.init();
-  stepper = engine.stepperConnectToPin(STEP);
-  if (stepper) {
-    stepper->setDirectionPin(DIR);  // HIGH = up, as before
-    stepper->setSpeedInHz(SPEED_HZ);
-    stepper->setAcceleration(ACCEL);
-  }
-
-  lv_init();
-  lv_tick_set_cb(tickMs);
-  lv_display_t *disp = lv_display_create(320, 240);
-  lv_display_set_flush_cb(disp, flushDisplay);
-  lv_display_set_buffers(disp, drawBuf, nullptr, sizeof(drawBuf), LV_DISPLAY_RENDER_MODE_PARTIAL);
-  lv_indev_t *indev = lv_indev_create();
-  lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
-  lv_indev_set_read_cb(indev, readTouch);
-  buildUI();
-
+  show();
   WiFi.softAP("BirdPen", "12345678");
   server.on("/", home);
   server.on("/update", HTTP_POST, finish, upload);
@@ -266,6 +182,20 @@ void setup() {
 
 void loop() {
   server.handleClient();
-  lv_timer_handler();
+  if (ts.touched()) {
+    if (!held) {
+      held = true;
+      TS_Point p = ts.getPoint();
+      int x = constrain(map(p.y, 300, 3800, 319, 0), 0, 319);
+      int y = constrain(map(p.x, 300, 3800, 0, 239), 0, 239);
+      if (FLIP) { x = 319 - x; y = 239 - y; }
+      if (TOUCH_REVERSE) y = 239 - y;
+      Serial.printf("TOUCH x=%d y=%d\n", x, y);
+      press(x, y);
+    }
+    lastTouch = millis();
+  } else if (held && millis() - lastTouch > 60) {
+    held = false;
+  }
   delay(2);
 }
