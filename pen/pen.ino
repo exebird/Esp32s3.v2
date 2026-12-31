@@ -52,6 +52,9 @@ void finish() {
 }
 
 void setup() {
+  Serial.begin(115200);
+  delay(1500);
+  Serial.println("STARTED");
   SPI.begin(37, 36, 35, -1);  // SCK, MISO, MOSI
   tft.begin(8000000);
   tft.setRotation(1);
@@ -68,7 +71,8 @@ void setup() {
 void loop() {
   server.handleClient();
   bool t = ts.touched();
-  if (t && !held) {
+  if (t && !held && ts.getPoint().z > 600) {
+    Serial.println("TOUCH");
     TS_Point p = ts.getPoint();
     int y = constrain(map(p.y, 300, 3800, 0, 239), 0, 239);
     if (page >= 0) {
