@@ -5,6 +5,7 @@
 #include <SPI.h>
 #include <Adafruit_ILI9341.h>
 #include <XPT2046_Touchscreen.h>
+#include "intro.h"
 
 const int STEP = 39, DIR = 40, EN = 41;
 const bool FLIP = false, TOUCH_REVERSE = false;
@@ -408,6 +409,7 @@ void setup() {
   live.setTextWrap(false);
   ts.begin();
   ts.setRotation(1);
+  playIntro(tft);  // the boot animation
   tft.fillScreen(BG);
   sidebar();
   render();
